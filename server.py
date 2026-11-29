@@ -299,7 +299,8 @@ class Handler(SimpleHTTPRequestHandler):
    try:answers=[int(x) for x in answers]
    except (TypeError,ValueError):return self.send_json({'error':'إجابات الاختبار غير صالحة'},400)
    score=round(sum(a==b for a,b in zip(answers,COURSE_EXAM_ANSWERS[course]))*100/4)
-   if not done or score<75:return self.send_json({'error':'يلزم الحصول على 75٪ على الأقل لاجتياز الاختبار'},403)
+   if not done:return self.send_json({'error':'أكمل الدروس الأربعة أولاً'},403)
+   if score<70:return self.send_json({'score':score,'passed':False,'message':'نتيجتك '+str(score)+'٪. يلزم 70٪ للنجاح. عُدت الآن إلى الدروس لمراجعتها.'})
    idx=[x['id'] for x in COURSES].index(course)
    with connect() as c:
     if idx and not c.execute('SELECT 1 FROM progress WHERE user_id=? AND course=? AND completed=1 AND quiz_score>=70',(u['id'],COURSES[idx-1]['id'])).fetchone():return self.send_json({'error':'اجتز المستوى السابق بنسبة 70٪ أولاً'},403)
@@ -307,7 +308,7 @@ class Handler(SimpleHTTPRequestHandler):
     already=c.execute('SELECT completed FROM progress WHERE user_id=? AND course=?',(u['id'],course)).fetchone()
     if lessons_done<4 and not (already and already['completed']):return self.send_json({'error':'أكمل الدروس الأربعة قبل الاختبار الختامي'},403)
     c.execute('INSERT INTO progress VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,course) DO UPDATE SET completed=CASE WHEN completed>excluded.completed THEN completed ELSE excluded.completed END,quiz_score=CASE WHEN quiz_score>excluded.quiz_score THEN quiz_score ELSE excluded.quiz_score END,activity_count=activity_count+1,updated_at=excluded.updated_at',(u['id'],course,done,score,1,utcnow()))
-   return self.send_json({'ok':True,'score':score})
+   return self.send_json({'ok':True,'score':score,'passed':True})
   if p=='/api/event':
    kind=str(d.get('kind','error'));message=str(d.get('message',''))
    if kind not in ('error','feedback'):kind='error'
