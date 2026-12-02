@@ -75,7 +75,8 @@ def init_db():
    CREATE TABLE IF NOT EXISTS extra_lesson_progress(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,lesson_id TEXT NOT NULL,completed INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,sequence_version INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,lesson_id));
    CREATE TABLE IF NOT EXISTS ratings(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,course TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN 1 AND 5),updated_at TEXT NOT NULL,PRIMARY KEY(user_id,course));
    CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,kind TEXT NOT NULL,message TEXT NOT NULL,created_at TEXT NOT NULL,resolved INTEGER NOT NULL DEFAULT 0);
-   CREATE TABLE IF NOT EXISTS insights(id INTEGER PRIMARY KEY,message TEXT NOT NULL,created_at TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'suggestion');''')
+   CREATE TABLE IF NOT EXISTS insights(id INTEGER PRIMARY KEY,message TEXT NOT NULL,created_at TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'suggestion');
+   CREATE TABLE IF NOT EXISTS agent_reports(id INTEGER PRIMARY KEY,created_at TEXT NOT NULL,status TEXT NOT NULL,summary TEXT NOT NULL,signals TEXT NOT NULL,actions TEXT NOT NULL);''')
   # Retire alerts for the old Pyodide classic-worker loader now that the site uses module workers.
   c.execute("UPDATE events SET resolved=1 WHERE kind='error' AND resolved=0 AND message LIKE ?", ("%Failed to execute 'importScripts' on 'WorkerGlobalScope'%",))
   if USE_POSTGRES:
@@ -119,6 +120,9 @@ def ensure_db_schema():
    raise
 
 def utcnow(): return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
+def json_fallback(value):
+ if isinstance(value,(datetime.datetime,datetime.date)):return value.isoformat()
+ raise TypeError(f'Object of type {type(value).__name__} is not JSON serializable')
 def hashpw(p,salt=None):
  # PBKDF2 is a one-way password hash: the original password is never stored.
  salt=salt or secrets.token_bytes(16); rounds=600000
@@ -136,6 +140,20 @@ def checkpw(p,encoded):
 def safeuser(r): return {'id':r['id'],'email':r['email'],'name':r['name'],'role':r['role'],'created_at':r['created_at']}
 def report_event(kind,message):
  with connect() as c:c.execute('INSERT INTO events(kind,message,created_at) VALUES(?,?,?)',(kind,str(message)[:500],utcnow()))
+
+
+def admin_error_details(exc, step):
+ # Returned only by the authenticated admin overview endpoint.
+ message=str(exc)
+ database_url=os.environ.get('DATABASE_URL','').strip()
+ if database_url:message=message.replace(database_url,'[DATABASE_URL REDACTED]')
+ message=re.sub(r'(?i)postgres(?:ql)?://[^\s/@]+(?::[^\s/@]*)?@[^\s]+', '[DATABASE_URL REDACTED]', message)
+ message=re.sub(r'(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|authorization)(\s*[\"\']?\s*[:=]\s*[\"\']?)([^\s,;\"\']+)', r'\1\2[REDACTED]', message)
+ message=re.sub(r'''(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|authorization)\s+(['\"])[^'\"]+\2''', r'\1 [REDACTED]', message)
+ message=re.sub(r'(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+', r'\1[REDACTED]', message)
+ sqlstate=getattr(exc,'sqlstate',None)
+ if not isinstance(sqlstate,str) or not re.fullmatch(r'[0-9A-Z]{5}',sqlstate):sqlstate=None
+ return {'error':'تعذر تحميل بيانات لوحة الأدمن. أرسل تفاصيل التشخيص المنقحة للدعم.','code':'ADMIN_OVERVIEW_FAILED','diagnostic':{'step':step,'exception':type(exc).__name__,'sqlstate':sqlstate,'message':message[:500]}}
 class Handler(SimpleHTTPRequestHandler):
  server_version='Academy'
  sys_version=''
@@ -171,7 +189,7 @@ class Handler(SimpleHTTPRequestHandler):
  def clear_auth_failures(self,scope,identity):
   with LOCK:AUTH_FAILURES.pop((scope,identity),None)
  def send_json(self,data,status=200):
-  raw=json.dumps(data,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(raw)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(raw)
+  raw=json.dumps(data,ensure_ascii=False,default=json_fallback).encode();self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(raw)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(raw)
  def body(self):
   n=min(int(self.headers.get('Content-Length','0')),100000);return json.loads(self.rfile.read(n) or b'{}')
  def user(self):
@@ -221,19 +239,39 @@ class Handler(SimpleHTTPRequestHandler):
   if p=='/api/admin/overview':
    u=self.require(True)
    if not u:return
-   with connect() as c:
-    users=c.execute("SELECT id,email,name,role,created_at,last_active FROM users ORDER BY created_at DESC").fetchall()
-    rows=c.execute('SELECT user_id,course,completed,quiz_score,activity_count,updated_at,exam_version FROM progress').fetchall()
-    lessons=c.execute('SELECT user_id,course,lesson_index,completed,sequence_version FROM lesson_progress').fetchall()
-    extra_progress=c.execute('SELECT user_id,lesson_id,completed,sequence_version FROM extra_lesson_progress').fetchall()
-    ratings=c.execute('SELECT user_id,course,score,updated_at FROM ratings').fetchall()
-    events=c.execute('SELECT * FROM events ORDER BY id DESC LIMIT 30').fetchall()
-    extra_count=c.execute('SELECT COUNT(*) n FROM extra_lessons').fetchone()['n']
-    extra_batch=c.execute('SELECT COALESCE(MAX(batch),0) n FROM extra_lessons').fetchone()['n']
-    day_ago=(datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=1)).isoformat(timespec='seconds')
-    error_count=c.execute("SELECT COUNT(*) n FROM events WHERE kind='error' AND resolved=0 AND created_at>=?",(day_ago,)).fetchone()['n']
-    total=c.execute("SELECT COUNT(*) n FROM users WHERE role='user'").fetchone()['n'];active=c.execute("SELECT COUNT(*) n FROM users WHERE role='user' AND last_active>=?",( (datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=7)).isoformat(timespec='seconds'),)).fetchone()['n']
-   return self.send_json({'users':[safeuser(x)|{'last_active':x['last_active']} for x in users if x['role']=='user'],'progress':[dict(x) for x in rows],'lesson_progress':[dict(x) for x in lessons],'extra_lesson_progress':[dict(x) for x in extra_progress],'ratings':[dict(x) for x in ratings],'events':[dict(x) for x in events],'agent_reports':AGENT.latest(5),'stats':{'users':total,'active':active,'errors':error_count,'courses':len(COURSES),'average_rating':round(sum(x['score'] for x in ratings)/len(ratings),1) if ratings else 0,'extra_lessons':extra_count,'extra_batch':extra_batch,'extra_batches_total':1+len(EXTRA_LESSON_BATCHES)}})
+   step='open admin database connection'
+   try:
+    with connect() as c:
+     step='query users'
+     users=c.execute("SELECT id,email,name,role,created_at,last_active FROM users ORDER BY created_at DESC").fetchall()
+     step='query course progress'
+     rows=c.execute('SELECT user_id,course,completed,quiz_score,activity_count,updated_at,exam_version FROM progress').fetchall()
+     step='query lesson progress'
+     lessons=c.execute('SELECT user_id,course,lesson_index,completed,sequence_version FROM lesson_progress').fetchall()
+     step='query enrichment lesson progress'
+     extra_progress=c.execute('SELECT user_id,lesson_id,completed,sequence_version FROM extra_lesson_progress').fetchall()
+     step='query ratings'
+     ratings=c.execute('SELECT user_id,course,score,updated_at FROM ratings').fetchall()
+     step='query events'
+     events=c.execute('SELECT * FROM events ORDER BY id DESC LIMIT 30').fetchall()
+     step='count enrichment lessons'
+     extra_count=c.execute('SELECT COUNT(*) n FROM extra_lessons').fetchone()['n']
+     step='query latest enrichment batch'
+     extra_batch=c.execute('SELECT COALESCE(MAX(batch),0) n FROM extra_lessons').fetchone()['n']
+     day_ago=(datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=1)).isoformat(timespec='seconds')
+     step='count recent errors'
+     error_count=c.execute("SELECT COUNT(*) n FROM events WHERE kind='error' AND resolved=0 AND created_at>=?",(day_ago,)).fetchone()['n']
+     step='count users and recent activity'
+     total=c.execute("SELECT COUNT(*) n FROM users WHERE role='user'").fetchone()['n']
+     active=c.execute("SELECT COUNT(*) n FROM users WHERE role='user' AND last_active>=?",((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=7)).isoformat(timespec='seconds'),)).fetchone()['n']
+    step='load maintenance agent reports'
+    agent_reports=AGENT.latest(5)
+    step='build admin overview response'
+    response={'users':[safeuser(x)|{'last_active':x['last_active']} for x in users if x['role']=='user'],'progress':[dict(x) for x in rows],'lesson_progress':[dict(x) for x in lessons],'extra_lesson_progress':[dict(x) for x in extra_progress],'ratings':[dict(x) for x in ratings],'events':[dict(x) for x in events],'agent_reports':agent_reports,'stats':{'users':total,'active':active,'errors':error_count,'courses':len(COURSES),'average_rating':round(sum(x['score'] for x in ratings)/len(ratings),1) if ratings else 0,'extra_lessons':extra_count,'extra_batch':extra_batch,'extra_batches_total':1+len(EXTRA_LESSON_BATCHES)}}
+    return self.send_json(response)
+   except Exception as exc:
+    print(f"Admin overview failed at {step}: {type(exc).__name__} sqlstate={getattr(exc,'sqlstate',None)}")
+    return self.send_json(admin_error_details(exc,step),500)
   # Expose only the public site shell and static assets; never serve source, .git, or database files.
   public_paths={'/','/index.html','/robots.txt','/sitemap.xml','/googlea44b177decab6a22.html'}
   if p in public_paths:

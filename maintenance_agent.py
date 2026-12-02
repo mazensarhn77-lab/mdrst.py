@@ -123,13 +123,19 @@ class MaintenanceAgent:
                 if not check_ok:
                     issues.append("فشل فحص تكامل قاعدة البيانات؛ أوقف الكتابة وخذ نسخة احتياطية وافحصها يدوياً.")
                 else:
-                    actions = self._safe_repairs(c)
+                    if USE_POSTGRES:
+                        # Isolate optional maintenance DDL/ANALYZE in a savepoint.
+                        # A permission failure must not poison the transaction used
+                        # immediately afterward to collect dashboard signals.
+                        with c.raw.transaction():
+                            actions = self._safe_repairs(c)
+                    else:
+                        actions = self._safe_repairs(c)
             except Exception as exc:
                 issues.append(f"تعذر تنفيذ فحص قاعدة البيانات ({type(exc).__name__}); يلزم فحص الأدمن.")
             signals = self._signals(c)
             suggestions = issues + self._rules(signals, actions)
             suggestions += self._model_suggestions(signals)
-            c.execute("CREATE TABLE IF NOT EXISTS agent_reports(id BIGSERIAL PRIMARY KEY,created_at TEXT NOT NULL,status TEXT NOT NULL,summary TEXT NOT NULL,signals TEXT NOT NULL,actions TEXT NOT NULL)" if USE_POSTGRES else "CREATE TABLE IF NOT EXISTS agent_reports(id INTEGER PRIMARY KEY,created_at TEXT NOT NULL,status TEXT NOT NULL,summary TEXT NOT NULL,signals TEXT NOT NULL,actions TEXT NOT NULL)")
             status = "attention" if issues or signals["errors_24h"] else "ok"
             summary = " | ".join(suggestions)
             c.execute("INSERT INTO agent_reports(created_at,status,summary,signals,actions) VALUES(?,?,?,?,?)", (now_iso(),status,summary,json.dumps(signals,ensure_ascii=False),json.dumps(actions,ensure_ascii=False)))
@@ -139,8 +145,9 @@ class MaintenanceAgent:
                 "mode": "provider-assisted" if os.environ.get("AGENT_AI_ENDPOINT") and os.environ.get("AGENT_AI_KEY") and os.environ.get("AGENT_AI_MODEL") else "local-rules"}
 
     def latest(self, limit=10):
+        # init_db owns schema creation/migration; this read path must remain
+        # read-only so dashboard requests do not require CREATE privileges.
         with self.db() as c:
-            c.execute("CREATE TABLE IF NOT EXISTS agent_reports(id BIGSERIAL PRIMARY KEY,created_at TEXT NOT NULL,status TEXT NOT NULL,summary TEXT NOT NULL,signals TEXT NOT NULL,actions TEXT NOT NULL)" if USE_POSTGRES else "CREATE TABLE IF NOT EXISTS agent_reports(id INTEGER PRIMARY KEY,created_at TEXT NOT NULL,status TEXT NOT NULL,summary TEXT NOT NULL,signals TEXT NOT NULL,actions TEXT NOT NULL)")
             return [dict(r) for r in c.execute("SELECT * FROM agent_reports ORDER BY id DESC LIMIT ?", (limit,)).fetchall()]
 
     def serve(self):
