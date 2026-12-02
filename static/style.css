@@ -16,3 +16,5 @@
 .course-svg{width:22px;height:22px;fill:none;stroke:#628c42;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}.course-icon{place-items:center}
 
 .editor-shortcut{border:1px solid var(--line);border-radius:9px;padding:7px 10px;color:#64863e;background:var(--card);font-size:10px;font-weight:700;white-space:nowrap}@media(min-width:621px){.editor-shortcut{display:none}}
+
+#playground,#home-playground,#python-editor-home{display:block!important;visibility:visible!important;opacity:1!important}#playground{scroll-margin-top:82px}#python-editor-home{min-height:240px}.practice-section{position:relative;z-index:1}
