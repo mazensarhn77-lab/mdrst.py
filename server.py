@@ -80,17 +80,23 @@ def init_db():
   # Retire alerts for the old Pyodide classic-worker loader now that the site uses module workers.
   c.execute("UPDATE events SET resolved=1 WHERE kind='error' AND resolved=0 AND message LIKE ?", ("%Failed to execute 'importScripts' on 'WorkerGlobalScope'%",))
   if USE_POSTGRES:
-   extra_columns={r['column_name'] for r in c.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='extra_lessons'").fetchall()}
-   progress_columns={r['column_name'] for r in c.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='progress'").fetchall()}
+   # Idempotent ALTERs target the same search_path-resolved tables as app queries.
+   # information_schema/current_schema() can miss a table inherited from a
+   # non-default search_path, leaving a required column absent at runtime.
+   c.execute('ALTER TABLE extra_lessons ADD COLUMN IF NOT EXISTS batch INTEGER NOT NULL DEFAULT 1')
+   c.execute('ALTER TABLE progress ADD COLUMN IF NOT EXISTS exam_version INTEGER NOT NULL DEFAULT 0')
+   c.execute('ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS sequence_version INTEGER NOT NULL DEFAULT 0')
+   c.execute('ALTER TABLE extra_lesson_progress ADD COLUMN IF NOT EXISTS sequence_version INTEGER NOT NULL DEFAULT 0')
+   # Fail initialization if the resolved application table still lacks the column.
+   c.execute('SELECT exam_version FROM progress LIMIT 0')
   else:
    extra_columns={r['name'] for r in c.execute('PRAGMA table_info(extra_lessons)').fetchall()}
    progress_columns={r['name'] for r in c.execute('PRAGMA table_info(progress)').fetchall()}
-  if 'batch' not in extra_columns:c.execute('ALTER TABLE extra_lessons ADD COLUMN '+('IF NOT EXISTS ' if USE_POSTGRES else '')+'batch INTEGER NOT NULL DEFAULT 1')
-  if 'exam_version' not in progress_columns:c.execute('ALTER TABLE progress ADD COLUMN '+('IF NOT EXISTS ' if USE_POSTGRES else '')+'exam_version INTEGER NOT NULL DEFAULT 0')
-  for table in ('lesson_progress','extra_lesson_progress'):
-   if USE_POSTGRES:columns={r['column_name'] for r in c.execute('SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=?',(table,)).fetchall()}
-   else:columns={r['name'] for r in c.execute('PRAGMA table_info('+table+')').fetchall()}
-   if 'sequence_version' not in columns:c.execute('ALTER TABLE '+table+' ADD COLUMN '+('IF NOT EXISTS ' if USE_POSTGRES else '')+'sequence_version INTEGER NOT NULL DEFAULT 0')
+   if 'batch' not in extra_columns:c.execute('ALTER TABLE extra_lessons ADD COLUMN batch INTEGER NOT NULL DEFAULT 1')
+   if 'exam_version' not in progress_columns:c.execute('ALTER TABLE progress ADD COLUMN exam_version INTEGER NOT NULL DEFAULT 0')
+   for table in ('lesson_progress','extra_lesson_progress'):
+    columns={r['name'] for r in c.execute('PRAGMA table_info('+table+')').fetchall()}
+    if 'sequence_version' not in columns:c.execute('ALTER TABLE '+table+' ADD COLUMN sequence_version INTEGER NOT NULL DEFAULT 0')
   # Preserve lesson visibility for accounts that completed levels before lesson tracking existed.
   legacy=c.execute('SELECT user_id,course FROM progress WHERE completed=1').fetchall()
   for row in legacy:
