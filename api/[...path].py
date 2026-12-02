@@ -20,10 +20,21 @@ def ensure_database():
 
 
 class handler(Handler):
+    def _dispatch(self, method):
+        try:
+            ensure_database()
+            return getattr(super(), method)()
+        except Exception as exc:
+            # Keep SQL/connection details out of the public response while leaving
+            # a useful error class and SQLSTATE in the Vercel function logs.
+            print(f"API {method} failed: {type(exc).__name__} sqlstate={getattr(exc, 'sqlstate', None)}")
+            return self.send_json({
+                "error": "تعذر الاتصال بقاعدة البيانات أو حفظ التقدم. تحقق من إعداد DATABASE_URL في Vercel ومن /api/health، ثم أعد المحاولة. لم يُعتمد إنجاز الدرس.",
+                "code": "DATABASE_OR_API_ERROR",
+            }, 503)
+
     def do_GET(self):
-        ensure_database()
-        return super().do_GET()
+        return self._dispatch("do_GET")
 
     def do_POST(self):
-        ensure_database()
-        return super().do_POST()
+        return self._dispatch("do_POST")
