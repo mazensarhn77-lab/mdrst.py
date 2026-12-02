@@ -1,8 +1,8 @@
 /* Same-origin worker avoids blob-worker restrictions in some mobile browsers. */
 const PYODIDE_CDNS = [
-  'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/',
   'https://fastly.jsdelivr.net/pyodide/v314.0.8/full/',
-  'https://gcore.jsdelivr.net/pyodide/v314.0.8/full/'
+  'https://gcore.jsdelivr.net/pyodide/v314.0.8/full/',
+  'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/'
 ];
 let pyodidePromise = null;
 
