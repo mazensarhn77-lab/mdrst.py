@@ -2,11 +2,13 @@
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse, urlsplit
 from pathlib import Path
-import sqlite3, json, secrets, hashlib, hmac, os, time, datetime, threading, re
+import sqlite3, json, secrets, hashlib, hmac, os, time, datetime, threading, re, mimetypes
 from maintenance_agent import MaintenanceAgent
 from content_packs import EXTRA_LESSON_BATCHES
 from database import USE_POSTGRES, connect as db_connect, is_unique_error
 
+mimetypes.add_type('font/woff2', '.woff2')
+mimetypes.add_type('font/ttf', '.ttf')
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get('ACADEMY_DATA_DIR') or os.environ.get('DATA_DIR') or str(ROOT / 'data')).resolve()
 DB = DATA_DIR / 'academy.sqlite3'
