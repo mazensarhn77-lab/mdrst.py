@@ -304,6 +304,7 @@ class Handler(SimpleHTTPRequestHandler):
    idx=[x['id'] for x in COURSES].index(course)
    with connect() as c:
     if idx and not course_pass_is_current(c,u['id'],COURSES[idx-1]['id']):return self.send_json({'error':'المستوى مقفل حتى إكمال محتوى المستوى السابق واجتياز اختباره الحالي'},403)
+    if lesson and not c.execute('SELECT 1 FROM lesson_progress WHERE user_id=? AND course=? AND lesson_index=? AND completed=1',(u['id'],course,lesson-1)).fetchone():return self.send_json({'error':'أكمل الدرس السابق بإجابة صحيحة أولاً'},403)
     if answer!=LESSON_ANSWER_KEYS[course][lesson]:return self.send_json({'error':'الإجابة غير صحيحة. راجع الدرس وحاول مجدداً.'},400)
     c.execute('INSERT INTO lesson_progress(user_id,course,lesson_index,completed,updated_at) VALUES(?,?,?,1,?) ON CONFLICT(user_id,course,lesson_index) DO UPDATE SET completed=1,updated_at=excluded.updated_at',(u['id'],course,lesson,utcnow()))
    return self.send_json({'ok':True,'lesson':lesson,'completed':True})
@@ -318,6 +319,11 @@ class Handler(SimpleHTTPRequestHandler):
     if not lesson:return self.send_json({'error':'الدرس غير موجود'},404)
     idx=[x['id'] for x in COURSES].index(lesson['course'])
     if idx and not course_pass_is_current(c,u['id'],COURSES[idx-1]['id']):return self.send_json({'error':'المستوى مقفل حتى اجتياز المستوى السابق'},403)
+    static_done=c.execute('SELECT COUNT(*) n FROM lesson_progress WHERE user_id=? AND course=? AND completed=1',(u['id'],lesson['course'])).fetchone()['n']
+    if static_done<4:return self.send_json({'error':'أكمل الدروس السابقة في المستوى بإجابة صحيحة أولاً'},403)
+    ordered=c.execute('SELECT id FROM extra_lessons WHERE course=? ORDER BY batch,id',(lesson['course'],)).fetchall()
+    lesson_index=next((i for i,row in enumerate(ordered) if row['id']==lesson_id),-1)
+    if lesson_index>0 and not c.execute('SELECT 1 FROM extra_lesson_progress WHERE user_id=? AND lesson_id=? AND completed=1',(u['id'],ordered[lesson_index-1]['id'])).fetchone():return self.send_json({'error':'أكمل الدرس السابق بإجابة صحيحة أولاً'},403)
     if answer!=int(lesson['answer']):return self.send_json({'error':'إجابة غير صحيحة. راجع الدرس وحاول مرة أخرى.'},400)
     c.execute('INSERT INTO extra_lesson_progress(user_id,lesson_id,completed,updated_at) VALUES(?,?,1,?) ON CONFLICT(user_id,lesson_id) DO UPDATE SET completed=1,updated_at=excluded.updated_at',(u['id'],lesson_id,utcnow()))
    return self.send_json({'ok':True,'lesson_id':lesson_id,'completed':True})
