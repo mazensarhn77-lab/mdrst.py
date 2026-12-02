@@ -308,12 +308,21 @@ class Handler(SimpleHTTPRequestHandler):
    if not done:return self.send_json({'error':'أكمل الدروس الأربعة أولاً'},403)
    if score<70:return self.send_json({'score':score,'passed':False,'message':'نتيجتك '+str(score)+'٪. يلزم 70٪ للنجاح. عُدت الآن إلى الدروس لمراجعتها.'})
    idx=[x['id'] for x in COURSES].index(course)
-   with connect() as c:
-    if idx and not c.execute('SELECT 1 FROM progress WHERE user_id=? AND course=? AND completed=1 AND quiz_score>=70',(u['id'],COURSES[idx-1]['id'])).fetchone():return self.send_json({'error':'اجتز المستوى السابق بنسبة 70٪ أولاً'},403)
-    lessons_done=c.execute('SELECT COUNT(*) n FROM lesson_progress WHERE user_id=? AND course=? AND completed=1',(u['id'],course)).fetchone()['n']
-    already=c.execute('SELECT completed FROM progress WHERE user_id=? AND course=?',(u['id'],course)).fetchone()
-    if lessons_done<4 and not (already and already['completed']):return self.send_json({'error':'أكمل الدروس الأربعة قبل الاختبار الختامي'},403)
-    c.execute('INSERT INTO progress VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,course) DO UPDATE SET completed=CASE WHEN completed>excluded.completed THEN completed ELSE excluded.completed END,quiz_score=CASE WHEN quiz_score>excluded.quiz_score THEN quiz_score ELSE excluded.quiz_score END,activity_count=activity_count+1,updated_at=excluded.updated_at',(u['id'],course,done,score,1,utcnow()))
+   try:
+    with connect() as c:
+     if idx and not c.execute('SELECT 1 FROM progress WHERE user_id=? AND course=? AND completed=1 AND quiz_score>=70',(u['id'],COURSES[idx-1]['id'])).fetchone():return self.send_json({'error':'اجتز المستوى السابق بنسبة 70٪ أولاً'},403)
+     lessons_done=c.execute('SELECT COUNT(*) n FROM lesson_progress WHERE user_id=? AND course=? AND completed=1',(u['id'],course)).fetchone()['n']
+     already=c.execute('SELECT completed FROM progress WHERE user_id=? AND course=?',(u['id'],course)).fetchone()
+     if lessons_done<4 and not (already and already['completed']):return self.send_json({'error':'أكمل الدروس الأربعة قبل الاختبار الختامي'},403)
+     progress_values=(u['id'],course,done,score,1,utcnow())
+     if USE_POSTGRES:
+      c.execute('INSERT INTO progress AS saved VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,course) DO UPDATE SET completed=GREATEST(saved.completed,EXCLUDED.completed),quiz_score=GREATEST(saved.quiz_score,EXCLUDED.quiz_score),activity_count=saved.activity_count+1,updated_at=EXCLUDED.updated_at',progress_values)
+     else:
+      c.execute('INSERT INTO progress VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,course) DO UPDATE SET completed=CASE WHEN completed>excluded.completed THEN completed ELSE excluded.completed END,quiz_score=CASE WHEN quiz_score>excluded.quiz_score THEN quiz_score ELSE excluded.quiz_score END,activity_count=activity_count+1,updated_at=excluded.updated_at',progress_values)
+   except Exception as exc:
+    try:report_event('error',f'final exam save failed: {type(exc).__name__} sqlstate={getattr(exc,"sqlstate",None)}')
+    except Exception:pass
+    return self.send_json({'error':'تعذر حفظ نتيجة الاختبار الآن. أعد المحاولة بعد لحظات؛ لم يُفتح المستوى التالي قبل تأكيد الحفظ.'},500)
    return self.send_json({'ok':True,'score':score,'passed':True})
   if p=='/api/event':
    kind=str(d.get('kind','error'));message=str(d.get('message',''))
