@@ -66,6 +66,8 @@ def init_db():
    CREATE TABLE IF NOT EXISTS ratings(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,course TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN 1 AND 5),updated_at TEXT NOT NULL,PRIMARY KEY(user_id,course));
    CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,kind TEXT NOT NULL,message TEXT NOT NULL,created_at TEXT NOT NULL,resolved INTEGER NOT NULL DEFAULT 0);
    CREATE TABLE IF NOT EXISTS insights(id INTEGER PRIMARY KEY,message TEXT NOT NULL,created_at TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'suggestion');''')
+  # Retire alerts for the old Pyodide classic-worker loader now that the site uses module workers.
+  c.execute("UPDATE events SET resolved=1 WHERE kind='error' AND resolved=0 AND message LIKE ?", ("%Failed to execute 'importScripts' on 'WorkerGlobalScope'%",))
   if USE_POSTGRES:
    extra_columns={r['column_name'] for r in c.execute("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='extra_lessons'").fetchall()}
   else:
@@ -209,8 +211,10 @@ class Handler(SimpleHTTPRequestHandler):
     events=c.execute('SELECT * FROM events ORDER BY id DESC LIMIT 30').fetchall()
     extra_count=c.execute('SELECT COUNT(*) n FROM extra_lessons').fetchone()['n']
     extra_batch=c.execute('SELECT COALESCE(MAX(batch),0) n FROM extra_lessons').fetchone()['n']
+    day_ago=(datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=1)).isoformat(timespec='seconds')
+    error_count=c.execute("SELECT COUNT(*) n FROM events WHERE kind='error' AND resolved=0 AND created_at>=?",(day_ago,)).fetchone()['n']
     total=c.execute("SELECT COUNT(*) n FROM users WHERE role='user'").fetchone()['n'];active=c.execute("SELECT COUNT(*) n FROM users WHERE role='user' AND last_active>=?",( (datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=7)).isoformat(timespec='seconds'),)).fetchone()['n']
-   return self.send_json({'users':[safeuser(x)|{'last_active':x['last_active']} for x in users if x['role']=='user'],'progress':[dict(x) for x in rows],'lesson_progress':[dict(x) for x in lessons],'ratings':[dict(x) for x in ratings],'events':[dict(x) for x in events],'agent_reports':AGENT.latest(5),'stats':{'users':total,'active':active,'errors':sum(1 for x in events if x['kind']=='error'),'courses':len(COURSES),'average_rating':round(sum(x['score'] for x in ratings)/len(ratings),1) if ratings else 0,'extra_lessons':extra_count,'extra_batch':extra_batch,'extra_batches_total':1+len(EXTRA_LESSON_BATCHES)}})
+   return self.send_json({'users':[safeuser(x)|{'last_active':x['last_active']} for x in users if x['role']=='user'],'progress':[dict(x) for x in rows],'lesson_progress':[dict(x) for x in lessons],'ratings':[dict(x) for x in ratings],'events':[dict(x) for x in events],'agent_reports':AGENT.latest(5),'stats':{'users':total,'active':active,'errors':error_count,'courses':len(COURSES),'average_rating':round(sum(x['score'] for x in ratings)/len(ratings),1) if ratings else 0,'extra_lessons':extra_count,'extra_batch':extra_batch,'extra_batches_total':1+len(EXTRA_LESSON_BATCHES)}})
   # Expose only the public site shell and static assets; never serve source, .git, or database files.
   public_paths={'/','/index.html','/robots.txt','/sitemap.xml','/googlea44b177decab6a22.html'}
   if p in public_paths:
@@ -347,7 +351,7 @@ class Handler(SimpleHTTPRequestHandler):
    if not u:return
    with connect() as c:
     active=c.execute("SELECT COUNT(*) n FROM users WHERE role='user' AND last_active>=?",((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=7)).isoformat(timespec='seconds'),)).fetchone()['n']
-    done=c.execute('SELECT COUNT(*) n FROM progress WHERE completed=1').fetchone()['n'];err=c.execute("SELECT COUNT(*) n FROM events WHERE kind='error' AND created_at>=?",((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=1)).isoformat(timespec='seconds'),)).fetchone()['n']
+    done=c.execute('SELECT COUNT(*) n FROM progress WHERE completed=1').fetchone()['n'];err=c.execute("SELECT COUNT(*) n FROM events WHERE kind='error' AND resolved=0 AND created_at>=?",((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=1)).isoformat(timespec='seconds'),)).fetchone()['n']
     suggestions=[]
     if err:suggestions.append(f'رُصد {err} خطأ خلال آخر 24 ساعة؛ راجع سجل الأعطال قبل نشر التغييرات.')
     if active==0:suggestions.append('لا يوجد نشاط مسجل خلال الأسبوع الأخير؛ راجع تجربة التسجيل وتذكيرات العودة.')

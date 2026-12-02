@@ -48,7 +48,7 @@ class MaintenanceAgent:
         users = c.execute("SELECT COUNT(*) AS n FROM users WHERE role='user'").fetchone()["n"]
         active = c.execute("SELECT COUNT(*) AS n FROM users WHERE role='user' AND last_active>=?", (week_ago,)).fetchone()["n"]
         completed = c.execute("SELECT COUNT(*) AS n FROM progress WHERE completed=1 AND quiz_score>=70").fetchone()["n"]
-        errors = c.execute("SELECT kind,message,COUNT(*) AS n,MAX(created_at) AS latest FROM events WHERE kind='error' AND created_at>=? GROUP BY kind,message ORDER BY n DESC LIMIT 10", (day_ago,)).fetchall()
+        errors = c.execute("SELECT kind,message,COUNT(*) AS n,MAX(created_at) AS latest FROM events WHERE kind='error' AND resolved=0 AND created_at>=? GROUP BY kind,message ORDER BY n DESC LIMIT 10", (day_ago,)).fetchall()
         activity = c.execute("SELECT course,SUM(activity_count) AS n FROM progress GROUP BY course ORDER BY n DESC").fetchall()
         return {
             "users_total": users, "users_active_7d": active,
