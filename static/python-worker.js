@@ -8,16 +8,12 @@ let pyodidePromise = null;
 
 async function initializePyodide() {
   const failures = [];
-  let loaderLoaded = false;
   for (const indexURL of PYODIDE_CDNS) {
     try {
-      // If a CDN is unreachable, importScripts throws synchronously. Try the next mirror.
-      if (!loaderLoaded) {
-        importScripts(indexURL + 'pyodide.js');
-        loaderLoaded = true;
-      }
-      // Reuse the loader but try fetching runtime assets from each mirror in turn.
-      return await loadPyodide({ indexURL });
+      // Dynamic import rejects normally on network/CORS failures, so a failed CDN
+      // can be skipped without killing the worker like importScripts did on mobile.
+      const pyodideModule = await import(indexURL + 'pyodide.mjs');
+      return await pyodideModule.loadPyodide({ indexURL });
     } catch (error) {
       failures.push(indexURL + ' ' + String(error));
     }
