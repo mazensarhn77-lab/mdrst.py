@@ -22,6 +22,7 @@ COURSES = [
 # Server-side answer keys enforce lesson completion and final level exams.
 LESSON_ANSWER_KEYS = {'beginner':[1,1,1,1], 'intermediate':[1,0,1,1], 'advanced':[1,1,1,1], 'expert':[0,1,0,1]}
 COURSE_EXAM_ANSWERS = LESSON_ANSWER_KEYS
+LESSON_SEQUENCE_VERSION = 1
 # Curated enrichment pack. Admin activation publishes these additions to every learner.
 EXTRA_LESSON_PACK = [
  {'id':'beginner-fstrings','course':'beginner','title':'تنسيق النصوص باستخدام f-strings','summary':'تُدخل f-string قيمة المتغير داخل النص مباشرة. ضع الحرف f قبل علامة الاقتباس، واكتب اسم المتغير بين أقواس معقوفة.','code':'name = "مازن"\nlessons = 3\nprint(f"أهلاً {name}، لديك {lessons} دروس")','question':'كيف نُدرج قيمة متغير داخل f-string؟','options':['نكتب اسمه بين { }','نضيفه بعد النص بفاصلة منقوطة','نضعه بين [ ]'],'answer':0},
@@ -45,8 +46,10 @@ def connect():
 def course_pass_is_current(c,user_id,course):
  row=c.execute('SELECT completed,quiz_score,exam_version FROM progress WHERE user_id=? AND course=?',(user_id,course)).fetchone()
  if not row or int(row['completed'])!=1 or int(row['quiz_score'])<70:return False
+ static_done=int(c.execute('SELECT COUNT(*) n FROM lesson_progress WHERE user_id=? AND course=? AND completed=1 AND sequence_version=?',(user_id,course,LESSON_SEQUENCE_VERSION)).fetchone()['n'])
  total=int(c.execute('SELECT COUNT(*) n FROM extra_lessons WHERE course=?',(course,)).fetchone()['n'])
- return int(row['exam_version'])==total
+ extra_done=int(c.execute('SELECT COUNT(*) n FROM extra_lesson_progress ep JOIN extra_lessons el ON el.id=ep.lesson_id WHERE ep.user_id=? AND el.course=? AND ep.completed=1 AND ep.sequence_version=?',(user_id,course,LESSON_SEQUENCE_VERSION)).fetchone()['n'])
+ return static_done>=4 and extra_done==total and int(row['exam_version'])==total
 def init_db():
  if os.environ.get('VERCEL') and not USE_POSTGRES:
   raise RuntimeError('Set DATABASE_URL to a Supabase PostgreSQL connection string in Vercel')
@@ -56,9 +59,9 @@ def init_db():
    c.execute("""CREATE TABLE IF NOT EXISTS users(id BIGSERIAL PRIMARY KEY,email TEXT UNIQUE NOT NULL,name TEXT NOT NULL,password TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'user',created_at TEXT NOT NULL,last_active TEXT NOT NULL)""")
    c.execute("""CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires BIGINT NOT NULL)""")
    c.execute("""CREATE TABLE IF NOT EXISTS progress(user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,course TEXT NOT NULL,completed INTEGER NOT NULL DEFAULT 0,quiz_score INTEGER NOT NULL DEFAULT 0,activity_count INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,exam_version INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,course))""")
-   c.execute("""CREATE TABLE IF NOT EXISTS lesson_progress(user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,course TEXT NOT NULL,lesson_index INTEGER NOT NULL,completed INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,PRIMARY KEY(user_id,course,lesson_index))""")
+   c.execute("""CREATE TABLE IF NOT EXISTS lesson_progress(user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,course TEXT NOT NULL,lesson_index INTEGER NOT NULL,completed INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,sequence_version INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,course,lesson_index))""")
    c.execute("""CREATE TABLE IF NOT EXISTS extra_lessons(id TEXT PRIMARY KEY,course TEXT NOT NULL,title TEXT NOT NULL,summary TEXT NOT NULL,code TEXT NOT NULL,question TEXT NOT NULL,options TEXT NOT NULL,answer INTEGER NOT NULL,created_at TEXT NOT NULL,batch INTEGER NOT NULL DEFAULT 1)""")
-   c.execute("""CREATE TABLE IF NOT EXISTS extra_lesson_progress(user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,lesson_id TEXT NOT NULL,completed INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,PRIMARY KEY(user_id,lesson_id))""")
+   c.execute("""CREATE TABLE IF NOT EXISTS extra_lesson_progress(user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,lesson_id TEXT NOT NULL,completed INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,sequence_version INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,lesson_id))""")
    c.execute("""CREATE TABLE IF NOT EXISTS ratings(user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,course TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN 1 AND 5),updated_at TEXT NOT NULL,PRIMARY KEY(user_id,course))""")
    c.execute("""CREATE TABLE IF NOT EXISTS events(id BIGSERIAL PRIMARY KEY,kind TEXT NOT NULL,message TEXT NOT NULL,created_at TEXT NOT NULL,resolved INTEGER NOT NULL DEFAULT 0)""")
    c.execute("""CREATE TABLE IF NOT EXISTS insights(id BIGSERIAL PRIMARY KEY,message TEXT NOT NULL,created_at TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'suggestion')""")
@@ -67,9 +70,9 @@ def init_db():
    c.raw.executescript('''CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,email TEXT UNIQUE NOT NULL,name TEXT NOT NULL,password TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'user',created_at TEXT NOT NULL,last_active TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires INTEGER NOT NULL);
    CREATE TABLE IF NOT EXISTS progress(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,course TEXT NOT NULL,completed INTEGER NOT NULL DEFAULT 0,quiz_score INTEGER NOT NULL DEFAULT 0,activity_count INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,exam_version INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,course));
-   CREATE TABLE IF NOT EXISTS lesson_progress(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,course TEXT NOT NULL,lesson_index INTEGER NOT NULL,completed INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,PRIMARY KEY(user_id,course,lesson_index));
+   CREATE TABLE IF NOT EXISTS lesson_progress(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,course TEXT NOT NULL,lesson_index INTEGER NOT NULL,completed INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,sequence_version INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,course,lesson_index));
    CREATE TABLE IF NOT EXISTS extra_lessons(id TEXT PRIMARY KEY,course TEXT NOT NULL,title TEXT NOT NULL,summary TEXT NOT NULL,code TEXT NOT NULL,question TEXT NOT NULL,options TEXT NOT NULL,answer INTEGER NOT NULL,created_at TEXT NOT NULL,batch INTEGER NOT NULL DEFAULT 1);
-   CREATE TABLE IF NOT EXISTS extra_lesson_progress(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,lesson_id TEXT NOT NULL,completed INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,PRIMARY KEY(user_id,lesson_id));
+   CREATE TABLE IF NOT EXISTS extra_lesson_progress(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,lesson_id TEXT NOT NULL,completed INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,sequence_version INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,lesson_id));
    CREATE TABLE IF NOT EXISTS ratings(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,course TEXT NOT NULL,score INTEGER NOT NULL CHECK(score BETWEEN 1 AND 5),updated_at TEXT NOT NULL,PRIMARY KEY(user_id,course));
    CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,kind TEXT NOT NULL,message TEXT NOT NULL,created_at TEXT NOT NULL,resolved INTEGER NOT NULL DEFAULT 0);
    CREATE TABLE IF NOT EXISTS insights(id INTEGER PRIMARY KEY,message TEXT NOT NULL,created_at TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'suggestion');''')
@@ -83,6 +86,10 @@ def init_db():
    progress_columns={r['name'] for r in c.execute('PRAGMA table_info(progress)').fetchall()}
   if 'batch' not in extra_columns:c.execute('ALTER TABLE extra_lessons ADD COLUMN batch INTEGER NOT NULL DEFAULT 1')
   if 'exam_version' not in progress_columns:c.execute('ALTER TABLE progress ADD COLUMN exam_version INTEGER NOT NULL DEFAULT 0')
+  for table in ('lesson_progress','extra_lesson_progress'):
+   if USE_POSTGRES:columns={r['column_name'] for r in c.execute('SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=?',(table,)).fetchall()}
+   else:columns={r['name'] for r in c.execute('PRAGMA table_info('+table+')').fetchall()}
+   if 'sequence_version' not in columns:c.execute('ALTER TABLE '+table+' ADD COLUMN sequence_version INTEGER NOT NULL DEFAULT 0')
   # Preserve lesson visibility for accounts that completed levels before lesson tracking existed.
   legacy=c.execute('SELECT user_id,course FROM progress WHERE completed=1').fetchall()
   for row in legacy:
@@ -208,8 +215,8 @@ class Handler(SimpleHTTPRequestHandler):
    with connect() as c:
     rows=c.execute('SELECT course,completed,quiz_score,activity_count,updated_at,exam_version FROM progress WHERE user_id=?',(u['id'],)).fetchall()
     ratings=c.execute('SELECT course,score FROM ratings WHERE user_id=?',(u['id'],)).fetchall()
-    lessons=c.execute('SELECT course,lesson_index,completed FROM lesson_progress WHERE user_id=?',(u['id'],)).fetchall()
-    extra_progress=c.execute('SELECT lesson_id,completed FROM extra_lesson_progress WHERE user_id=?',(u['id'],)).fetchall()
+    lessons=c.execute('SELECT course,lesson_index,completed,sequence_version FROM lesson_progress WHERE user_id=?',(u['id'],)).fetchall()
+    extra_progress=c.execute('SELECT lesson_id,completed,sequence_version FROM extra_lesson_progress WHERE user_id=?',(u['id'],)).fetchall()
    return self.send_json({'user':safeuser(u),'progress':[dict(x) for x in rows],'lesson_progress':[dict(x) for x in lessons],'extra_lesson_progress':[dict(x) for x in extra_progress],'ratings':[dict(x) for x in ratings],'courses':COURSES})
   if p=='/api/admin/overview':
    u=self.require(True)
@@ -217,8 +224,8 @@ class Handler(SimpleHTTPRequestHandler):
    with connect() as c:
     users=c.execute("SELECT id,email,name,role,created_at,last_active FROM users ORDER BY created_at DESC").fetchall()
     rows=c.execute('SELECT user_id,course,completed,quiz_score,activity_count,updated_at,exam_version FROM progress').fetchall()
-    lessons=c.execute('SELECT user_id,course,lesson_index,completed FROM lesson_progress').fetchall()
-    extra_progress=c.execute('SELECT user_id,lesson_id,completed FROM extra_lesson_progress').fetchall()
+    lessons=c.execute('SELECT user_id,course,lesson_index,completed,sequence_version FROM lesson_progress').fetchall()
+    extra_progress=c.execute('SELECT user_id,lesson_id,completed,sequence_version FROM extra_lesson_progress').fetchall()
     ratings=c.execute('SELECT user_id,course,score,updated_at FROM ratings').fetchall()
     events=c.execute('SELECT * FROM events ORDER BY id DESC LIMIT 30').fetchall()
     extra_count=c.execute('SELECT COUNT(*) n FROM extra_lessons').fetchone()['n']
@@ -304,9 +311,9 @@ class Handler(SimpleHTTPRequestHandler):
    idx=[x['id'] for x in COURSES].index(course)
    with connect() as c:
     if idx and not course_pass_is_current(c,u['id'],COURSES[idx-1]['id']):return self.send_json({'error':'المستوى مقفل حتى إكمال محتوى المستوى السابق واجتياز اختباره الحالي'},403)
-    if lesson and not c.execute('SELECT 1 FROM lesson_progress WHERE user_id=? AND course=? AND lesson_index=? AND completed=1',(u['id'],course,lesson-1)).fetchone():return self.send_json({'error':'أكمل الدرس السابق بإجابة صحيحة أولاً'},403)
+    if lesson and not c.execute('SELECT 1 FROM lesson_progress WHERE user_id=? AND course=? AND lesson_index=? AND completed=1 AND sequence_version=?',(u['id'],course,lesson-1,LESSON_SEQUENCE_VERSION)).fetchone():return self.send_json({'error':'أكمل الدرس السابق بإجابة صحيحة أولاً'},403)
     if answer!=LESSON_ANSWER_KEYS[course][lesson]:return self.send_json({'error':'الإجابة غير صحيحة. راجع الدرس وحاول مجدداً.'},400)
-    c.execute('INSERT INTO lesson_progress(user_id,course,lesson_index,completed,updated_at) VALUES(?,?,?,1,?) ON CONFLICT(user_id,course,lesson_index) DO UPDATE SET completed=1,updated_at=excluded.updated_at',(u['id'],course,lesson,utcnow()))
+    c.execute('INSERT INTO lesson_progress(user_id,course,lesson_index,completed,updated_at,sequence_version) VALUES(?,?,?,1,?,?) ON CONFLICT(user_id,course,lesson_index) DO UPDATE SET completed=1,updated_at=excluded.updated_at,sequence_version=excluded.sequence_version',(u['id'],course,lesson,utcnow(),LESSON_SEQUENCE_VERSION))
    return self.send_json({'ok':True,'lesson':lesson,'completed':True})
   if p=='/api/extra-lesson':
    u=self.require()
@@ -319,13 +326,13 @@ class Handler(SimpleHTTPRequestHandler):
     if not lesson:return self.send_json({'error':'الدرس غير موجود'},404)
     idx=[x['id'] for x in COURSES].index(lesson['course'])
     if idx and not course_pass_is_current(c,u['id'],COURSES[idx-1]['id']):return self.send_json({'error':'المستوى مقفل حتى اجتياز المستوى السابق'},403)
-    static_done=c.execute('SELECT COUNT(*) n FROM lesson_progress WHERE user_id=? AND course=? AND completed=1',(u['id'],lesson['course'])).fetchone()['n']
+    static_done=c.execute('SELECT COUNT(*) n FROM lesson_progress WHERE user_id=? AND course=? AND completed=1 AND sequence_version=?',(u['id'],lesson['course'],LESSON_SEQUENCE_VERSION)).fetchone()['n']
     if static_done<4:return self.send_json({'error':'أكمل الدروس السابقة في المستوى بإجابة صحيحة أولاً'},403)
     ordered=c.execute('SELECT id FROM extra_lessons WHERE course=? ORDER BY batch,id',(lesson['course'],)).fetchall()
     lesson_index=next((i for i,row in enumerate(ordered) if row['id']==lesson_id),-1)
-    if lesson_index>0 and not c.execute('SELECT 1 FROM extra_lesson_progress WHERE user_id=? AND lesson_id=? AND completed=1',(u['id'],ordered[lesson_index-1]['id'])).fetchone():return self.send_json({'error':'أكمل الدرس السابق بإجابة صحيحة أولاً'},403)
+    if lesson_index>0 and not c.execute('SELECT 1 FROM extra_lesson_progress WHERE user_id=? AND lesson_id=? AND completed=1 AND sequence_version=?',(u['id'],ordered[lesson_index-1]['id'],LESSON_SEQUENCE_VERSION)).fetchone():return self.send_json({'error':'أكمل الدرس السابق بإجابة صحيحة أولاً'},403)
     if answer!=int(lesson['answer']):return self.send_json({'error':'إجابة غير صحيحة. راجع الدرس وحاول مرة أخرى.'},400)
-    c.execute('INSERT INTO extra_lesson_progress(user_id,lesson_id,completed,updated_at) VALUES(?,?,1,?) ON CONFLICT(user_id,lesson_id) DO UPDATE SET completed=1,updated_at=excluded.updated_at',(u['id'],lesson_id,utcnow()))
+    c.execute('INSERT INTO extra_lesson_progress(user_id,lesson_id,completed,updated_at,sequence_version) VALUES(?,?,1,?,?) ON CONFLICT(user_id,lesson_id) DO UPDATE SET completed=1,updated_at=excluded.updated_at,sequence_version=excluded.sequence_version',(u['id'],lesson_id,utcnow(),LESSON_SEQUENCE_VERSION))
    return self.send_json({'ok':True,'lesson_id':lesson_id,'completed':True})
   if p=='/api/progress':
    u=self.require()
@@ -345,8 +352,8 @@ class Handler(SimpleHTTPRequestHandler):
      if any(a<0 or a>2 for a in answers):return self.send_json({'error':'إجابات الاختبار غير صالحة'},400)
      score=round(sum(a==b for a,b in zip(answers,expected))*100/len(expected))
      if not done:return self.send_json({'error':'أكمل الدروس المطلوبة أولاً'},403)
-     lessons_done=c.execute('SELECT COUNT(*) n FROM lesson_progress WHERE user_id=? AND course=? AND completed=1',(u['id'],course)).fetchone()['n']
-     extra_done=c.execute('SELECT COUNT(*) n FROM extra_lesson_progress ep JOIN extra_lessons el ON el.id=ep.lesson_id WHERE ep.user_id=? AND el.course=? AND ep.completed=1',(u['id'],course)).fetchone()['n']
+     lessons_done=c.execute('SELECT COUNT(*) n FROM lesson_progress WHERE user_id=? AND course=? AND completed=1 AND sequence_version=?',(u['id'],course,LESSON_SEQUENCE_VERSION)).fetchone()['n']
+     extra_done=c.execute('SELECT COUNT(*) n FROM extra_lesson_progress ep JOIN extra_lessons el ON el.id=ep.lesson_id WHERE ep.user_id=? AND el.course=? AND ep.completed=1 AND ep.sequence_version=?',(u['id'],course,LESSON_SEQUENCE_VERSION)).fetchone()['n']
      if lessons_done<4 or extra_done<len(extras):return self.send_json({'error':'أكمل كل الدروس الأساسية قبل الاختبار الختامي'},403)
      if score<70:return self.send_json({'score':score,'passed':False,'message':'نتيجتك '+str(score)+'٪. يلزم 70٪ للنجاح. عُدت الآن إلى الدروس لمراجعتها.'})
      now=utcnow();progress_values=(u['id'],course,done,score,1,now,len(extras))
