@@ -248,6 +248,22 @@ class Handler(SimpleHTTPRequestHandler):
    step='open admin database connection'
    try:
     with connect() as c:
+     # Repair columns idempotently here as well as on cold start. This covers
+     # warm serverless instances or existing Supabase schemas after deployment.
+     step='migrate admin progress schema'
+     if USE_POSTGRES:
+      c.execute('ALTER TABLE progress ADD COLUMN IF NOT EXISTS exam_version INTEGER NOT NULL DEFAULT 0')
+      c.execute('ALTER TABLE lesson_progress ADD COLUMN IF NOT EXISTS sequence_version INTEGER NOT NULL DEFAULT 0')
+      c.execute('ALTER TABLE extra_lesson_progress ADD COLUMN IF NOT EXISTS sequence_version INTEGER NOT NULL DEFAULT 0')
+      c.execute('ALTER TABLE extra_lessons ADD COLUMN IF NOT EXISTS batch INTEGER NOT NULL DEFAULT 1')
+     else:
+      progress_columns={r['name'] for r in c.execute('PRAGMA table_info(progress)').fetchall()}
+      if 'exam_version' not in progress_columns:c.execute('ALTER TABLE progress ADD COLUMN exam_version INTEGER NOT NULL DEFAULT 0')
+      for table in ('lesson_progress','extra_lesson_progress'):
+       columns={r['name'] for r in c.execute('PRAGMA table_info('+table+')').fetchall()}
+       if 'sequence_version' not in columns:c.execute('ALTER TABLE '+table+' ADD COLUMN sequence_version INTEGER NOT NULL DEFAULT 0')
+      extra_columns={r['name'] for r in c.execute('PRAGMA table_info(extra_lessons)').fetchall()}
+      if 'batch' not in extra_columns:c.execute('ALTER TABLE extra_lessons ADD COLUMN batch INTEGER NOT NULL DEFAULT 1')
      step='query users'
      users=c.execute("SELECT id,email,name,role,created_at,last_active FROM users ORDER BY created_at DESC").fetchall()
      step='query course progress'
